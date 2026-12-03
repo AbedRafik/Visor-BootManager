@@ -178,5 +178,6 @@ start it locally with `visor studio`. Studio was built by
 - Thanks to everyone who ran early builds on real hardware. Your `boot.log`
   files and firmware reports drove most of the hardening work in each release.
 
+
 Written and maintained by [IO-ZetZor](https://github.com/IO-ZetZor).
 Licensed under BSD 2-Clause. See [LICENSE](LICENSE).
