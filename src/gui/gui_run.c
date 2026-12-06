@@ -120,7 +120,8 @@ boot_entry_t* gui_run(gui_state_t *state) {
 
         if (need_redraw) {
             INTN ghost_y = cursor_lift(state);
-            if (state->help_open || cap_overlay_live(state)) full_redraw = 1;
+            if (state->help_open || cap_overlay_live(state) ||
+                state->version_mode || state->snap_mode) full_redraw = 1;
             gui_draw_menu(state, !full_redraw);
             if (state->editing) draw_editor_overlay(state);
 
@@ -194,8 +195,14 @@ boot_entry_t* gui_run(gui_state_t *state) {
             int pr = poll_pointer(state, &menu_rd);
             if (pr || menu_rd) state->ss_last_input_ms = efi_get_tick();
             if (help_was_open != state->help_open) need_redraw = full_redraw = 1;
-            else if (pr == 1) state->running = 0;
-            else if (menu_rd) need_redraw = 1;
+            if (pr == 1) {
+                state->running = 0;
+                break;
+            }
+            if (menu_rd) {
+                need_redraw = 1;
+                if (menu_rd == 2) full_redraw = 1;
+            }
             else if (pr == 2 && state->cursor_active && !need_redraw)
                 cursor_move(state);
         }
@@ -212,6 +219,16 @@ boot_entry_t* gui_run(gui_state_t *state) {
                 if (help_key || key.UnicodeChar == 0x1B ||
                     (key.UnicodeChar == 0 && key.ScanCode == SCAN_ESC)) {
                     state->help_open = 0;
+                    need_redraw = full_redraw = 1;
+                } else if (VISOR_HAS_FILEBROWSE && !state->version_mode && !state->snap_mode &&
+                           (key.UnicodeChar == 'b' || key.UnicodeChar == 'B')) {
+                    state->help_open = 0;
+                    open_browser(state);
+                    need_redraw = full_redraw = 1;
+                } else if (key.UnicodeChar == 'v' || key.UnicodeChar == 'V') {
+                    state->focus = FOCUS_ENTRIES;
+                    state->help_open = 0;
+                    open_alternate(state);
                     need_redraw = full_redraw = 1;
                 }
                 continue;
@@ -230,77 +247,60 @@ boot_entry_t* gui_run(gui_state_t *state) {
             }
 
             if (state->editing) {
-                editor_key(state, &key);
-                need_redraw = 1; full_redraw = 1;
+                if (editor_key(state, &key) == 1) {
+                    state->action = VISOR_ACTION_BOOT;
+                    state->running = 0;
+                    break;
+                }
+                need_redraw = full_redraw = 1;
                 continue;
             }
 
-            if (state->browse) {
+            if (browse_active(state)) {
                 fb_t *bs = state->browse;
                 CHAR16 bu = key.UnicodeChar;
                 if (bu >= 'a' && bu <= 'z') bu -= 32;
-                if (key.UnicodeChar == 0x1B ||
-                    (key.UnicodeChar == 0 && key.ScanCode == 0x17) || bu == 'Q') {
-                    fb_free(bs); state->browse = NULL;
-                    need_redraw = 1; full_redraw = 1;
-                } else if (key.UnicodeChar == 0x0D) {
-                    fb_entry_t *e = fb_cursor(bs);
-                    if (e && e->is_dir) {
-                        if (fb_enter(bs)) { need_redraw = 1; full_redraw = 1; }
-                    } else if (e) {
-                        int r = fb_boot_apply(bs, state);
-                        if (r == 1) {
-                            fb_free(bs); state->browse = NULL;
+                if (bu == 0x1B || (bu == 0 && key.ScanCode == SCAN_ESC) || bu == 'Q') {
+                    close_browser(state);
+                    need_redraw = full_redraw = 1;
+                } else if (bs) {
+                    UINTN before = bs->cursor;
+                    int refresh = 0;
+                    if (bu == 0x0D) {
+                        if (browser_activate(state)) {
                             state->running = 0;
-                        } else if (r == 2) {
-                            fb_free(bs); state->browse = NULL;
-                            need_redraw = 1; full_redraw = 1;
-                        } else {
-                            need_redraw = 1; full_redraw = 1;
+                            break;
+                        }
+                        refresh = 1;
+                    } else if (bu == 0x08 || (bu == 0 && key.ScanCode == SCAN_LEFT)) {
+                        browser_up(state);
+                        refresh = 1;
+                    } else if (bu == 0x09 || (bu == 0 && key.ScanCode == SCAN_RIGHT)) {
+                        browser_next_volume(state);
+                        refresh = 1;
+                    } else if (bu == 0) {
+                        switch (key.ScanCode) {
+                        case SCAN_UP:        fb_move(bs, -1); break;
+                        case SCAN_DOWN:      fb_move(bs, 1); break;
+                        case SCAN_HOME:      bs->cursor = 0; break;
+                        case SCAN_END:       bs->cursor = bs->entry_count ? bs->entry_count - 1 : 0; break;
+                        case SCAN_PAGE_UP:   fb_move(bs, -(int)browse_rows(state)); break;
+                        case SCAN_PAGE_DOWN: fb_move(bs, (int)browse_rows(state)); break;
+                        }
+                    } else if (bu >= 'A' && bu <= 'Z') {
+                        for (UINTN i = 0; i < bs->entry_count; i++) {
+                            CHAR16 c = bs->entries[i].name[0];
+                            if (c >= 'a' && c <= 'z') c -= 32;
+                            if (c == bu) { bs->cursor = i; break; }
                         }
                     }
-                } else if (key.UnicodeChar == 0 &&
-                           (key.ScanCode == 0x01 || key.ScanCode == 0x02 ||
-                            key.ScanCode == 0x05 || key.ScanCode == 0x06 ||
-                            key.ScanCode == 0x09 || key.ScanCode == 0x0A)) {
-                    UINTN before = bs->cursor;
-                    UINTN rows = browse_rows(state,
-                        state->name_size ? state->name_size : default_name_px(state));
-                    switch (key.ScanCode) {
-                        case 0x01: fb_move(bs, -1); break;
-                        case 0x02: fb_move(bs, 1); break;
-                        case 0x05: fb_move(bs, -(INTN)bs->entry_count - 1); break;
-                        case 0x06: fb_move(bs, (INTN)bs->entry_count + 1); break;
-                        case 0x09: fb_move(bs, -(INTN)rows); break;
-                        case 0x0A: fb_move(bs, (INTN)rows); break;
-                    }
-                    if (bs->cursor != before) {
+                    if (refresh || bs->cursor != before) {
                         need_redraw = 1;
-                        full_redraw = browse_band_set(state) ? 0 : 1;
+                        if (!browse_band_set(state)) full_redraw = 1;
                     }
-                } else if (key.UnicodeChar == 0 && key.ScanCode == 0x04) {
-                    if (fb_up(bs)) { need_redraw = 1; full_redraw = 1; }
-                } else if (key.UnicodeChar == 0 && key.ScanCode == 0x03) {
-                    fb_switch_volume(bs, 1);
-                    need_redraw = 1; full_redraw = 1;
-                } else if (key.UnicodeChar == 0x08 || key.UnicodeChar == 0x09) {
-                    if (key.UnicodeChar == 0x09) {
-                        fb_switch_volume(bs, 1);
-                        need_redraw = 1; full_redraw = 1;
-                    } else if (fb_up(bs)) {
-                        need_redraw = 1; full_redraw = 1;
-                    }
-                } else if (bu >= 'A' && bu <= 'Z') {
-                    UINTN before = bs->cursor;
-                    for (UINTN i = 0; i < bs->entry_count; i++) {
-                        CHAR16 c0 = bs->entries[i].name[0];
-                        if (c0 >= 'a' && c0 <= 'z') c0 -= 32;
-                        if (c0 == bu) { bs->cursor = i; break; }
-                    }
-                    if (bs->cursor != before) {
-                        need_redraw = 1;
-                        full_redraw = browse_band_set(state) ? 0 : 1;
-                    }
+                } else if (bu == 0x0D) {
+                    close_browser(state);
+                    need_redraw = full_redraw = 1;
                 }
                 continue;
             }
@@ -312,53 +312,24 @@ boot_entry_t* gui_run(gui_state_t *state) {
             }
 
             if (state->version_mode || state->snap_mode) {
-                boot_entry_t *se = entry_at(state, state->selected);
-                int snap = state->snap_mode;
                 CHAR16 vu = key.UnicodeChar;
                 if (vu >= 'a' && vu <= 'z') vu -= 32;
                 if (vu == 'V') {
-                    v_log_press(state, se);
-                    v_cycle_engage(state, v_cycle_next(state));
-                    need_redraw = 1; full_redraw = 1;
-                } else if (key.UnicodeChar == 0x0D) {
-                    if (snap && se && se->snap_count > 0) {
-                        snapshot_t *s = &se->snapshots[se->snap_sel];
-                        if (state->override_cmdline) { efi_free_pool(state->override_cmdline); state->override_cmdline = NULL; }
-                        if (state->override_kernel_path) { efi_free_pool(state->override_kernel_path); state->override_kernel_path = NULL; }
-                        if (state->override_initrd_path) { efi_free_pool(state->override_initrd_path); state->override_initrd_path = NULL; }
-                        state->override_initrd_set = 0;
-                        state->override_cmdline = s->cmdline ? efi_strdup(s->cmdline) : NULL;
-                        if (s->kernel) { state->override_kernel_path = efi_strdup(s->kernel); }
-                        if (s->initrd) { state->override_initrd_path = efi_strdup(s->initrd);
-                                         state->override_initrd_set = 1; }
+                    open_alternate(state);
+                    need_redraw = full_redraw = 1;
+                } else if (vu == 0x0D) {
+                    if (boot_alternate(state)) {
+                        state->running = 0;
+                        break;
                     }
-                    state->running = 0;
-                } else if (key.UnicodeChar == 0x1B ||
-                           (key.UnicodeChar == 0x00 && key.ScanCode == 0x17)) {
-                    if (!snap && se) { se->deploy_sel = se->deploy_default; apply_deploy(se); }
-                    if (state->center_info || !gui_animation_on(state)) {
-                        state->version_mode = 0; state->snap_mode = 0;
-                        state->ver_fading = 0; state->ver_next = 0;
-                    } else {
-                        state->ver_what = snap ? 2 : 1;
-                        state->ver_dir = -1; state->ver_frame = 0; state->ver_fading = 1;
-                        state->ver_next = 0;
-                    }
-                    need_redraw = 1; full_redraw = 1;
-                } else if (key.UnicodeChar == 0x00 &&
-                           (key.ScanCode == 0x04 || (snap && key.ScanCode == 0x01))) {
-                    if (snap) {
-                        if (se && se->snap_sel > 0) { se->snap_sel--; need_redraw = 1; full_redraw = 1; }
-                    } else if (se && se->deploy_sel > 0) {
-                        se->deploy_sel--; apply_deploy(se); need_redraw = 1; full_redraw = 1;
-                    }
-                } else if (key.UnicodeChar == 0x00 &&
-                           (key.ScanCode == 0x03 || (snap && key.ScanCode == 0x02))) {
-                    if (snap) {
-                        if (se && se->snap_sel + 1 < se->snap_count) { se->snap_sel++; need_redraw = 1; full_redraw = 1; }
-                    } else if (se && se->deploy_sel + 1 < se->deploy_count) {
-                        se->deploy_sel++; apply_deploy(se); need_redraw = 1; full_redraw = 1;
-                    }
+                } else if (vu == 0x1B || (vu == 0 && key.ScanCode == SCAN_ESC)) {
+                    close_alternate(state);
+                    need_redraw = full_redraw = 1;
+                } else if (vu == 0 &&
+                           (key.ScanCode == SCAN_LEFT || key.ScanCode == SCAN_RIGHT ||
+                            (state->snap_mode && (key.ScanCode == SCAN_UP || key.ScanCode == SCAN_DOWN)))) {
+                    move_alternate(state, (key.ScanCode == SCAN_LEFT || key.ScanCode == SCAN_UP) ? -1 : 1);
+                    need_redraw = full_redraw = 1;
                 } else if (vu == 'S') { state->action = VISOR_ACTION_SHUTDOWN; state->running = 0; }
                 else if (vu == 'R') { state->action = VISOR_ACTION_REBOOT; state->running = 0; }
                 else if (vu == 'F') { state->action = VISOR_ACTION_FIRMWARE; state->running = 0; }
@@ -369,18 +340,8 @@ boot_entry_t* gui_run(gui_state_t *state) {
             if (uc >= 'a' && uc <= 'z') uc -= 32;
 
             if (uc == 'V') {
-                boot_entry_t *se = entry_at(state, state->selected);
-                v_log_press(state, se);
-                if (state->focus == FOCUS_ENTRIES && se &&
-                    (se->deploy_count > 1 || se->snap_count > 0)) {
-                    v_cycle_engage(state, v_cycle_next(state));
-                    need_redraw = 1; full_redraw = 1;
-                } else if (state->focus != FOCUS_ENTRIES)
-                    efi_log(L"input: V ignored because power actions have focus");
-                else if (!se)
-                    efi_log(L"input: V ignored because no boot entry is selected");
-                else
-                    efi_log(L"input: V ignored because the entry has no alternate deployments or snapshots");
+                open_alternate(state);
+                need_redraw = full_redraw = 1;
             }
             else if (uc == 'E') {
                 if (state->focus == FOCUS_ENTRIES && state->editor_enabled && state->entry_count > 0) {
@@ -388,22 +349,9 @@ boot_entry_t* gui_run(gui_state_t *state) {
                     need_redraw = 1; full_redraw = 1;
                 }
             }
-            else if (uc == 'B') {
-                if (state->browse) {
-                    fb_free(state->browse);
-                    state->browse = NULL;
-                    need_redraw = 1; full_redraw = 1;
-                } else {
-                    fb_t *bs = efi_allocate_pool(sizeof(fb_t));
-                    if (bs && fb_init(bs)) {
-                        state->browse = bs;
-                        fb_list(bs);
-                        need_redraw = 1; full_redraw = 1;
-                    } else {
-                        if (bs) efi_free_pool(bs);
-                        efi_log(L"input: browse unavailable - no readable filesystems");
-                    }
-                }
+            else if (VISOR_HAS_FILEBROWSE && uc == 'B') {
+                open_browser(state);
+                need_redraw = full_redraw = 1;
             }
             else if (uc == 'S') { state->action = VISOR_ACTION_SHUTDOWN; state->running = 0; }
             else if (uc == 'R') { state->action = VISOR_ACTION_REBOOT; state->running = 0; }
@@ -480,6 +428,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
         }
 
         if (state->hotplug_poll && !state->editing && !state->help_open &&
+            !browse_active(state) && !state->version_mode && !state->snap_mode &&
             !state->page_anim && !state->hp_anim && !state->anim_active &&
             !cap_overlay_live(state)) {
             UINT64 now = efi_get_tick();
@@ -517,7 +466,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
             }
         }
 
-        if (!state->editing && !state->browse && anim_tick(state)) {
+        if (!state->editing && !browse_active(state) && anim_tick(state)) {
             need_redraw = 1;
             full_redraw = 1;
         }
@@ -534,7 +483,7 @@ boot_entry_t* gui_run(gui_state_t *state) {
             }
         }
 
-        if (!need_redraw && !state->editing && clock_needs_tick(state)) {
+        if (!need_redraw && !state->editing && !browse_active(state) && clock_needs_tick(state)) {
             need_redraw = 1;
             if (!state->clock_drawn) full_redraw = 1;
         }
@@ -634,8 +583,7 @@ void gui_shutdown(gui_state_t *state) {
     state->background = NULL;
     anim_free(state->bg_anim);
     state->bg_anim = NULL;
-    fb_free(state->browse);
-    state->browse = NULL;
+    close_browser(state);
     free_icon(state->logo);
     state->logo = NULL;
     free_icon(state->splash_img);

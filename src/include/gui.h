@@ -19,6 +19,10 @@ typedef struct {
     UINT8 r, g, b;
 } color_t;
 
+typedef struct {
+    INTN x, y, w, h;
+} gui_rect_t;
+
 #define SPEC_UNSET  0
 #define SPEC_OFF    1
 #define SPEC_ON     2
@@ -357,6 +361,7 @@ typedef struct gui_state {
     int     override_initrd_set;
 
     fb_t   *browse;
+    const CHAR16 *browse_status;
 
     int   (*hotplug_poll)(void *ctx, boot_entry_t **head, UINTN *count,
                           UINTN *first_new);
@@ -377,6 +382,7 @@ typedef struct gui_state {
     void   *spp;
     void   *app;
     int     has_pointer;
+    int     absolute_down, relative_down;
     int     cursor_active;
     INTN    cursor_x, cursor_y;
     INTN    cur_prev_x, cur_prev_y;
@@ -399,6 +405,7 @@ typedef struct gui_state {
     INTN    hit_x[32], hit_y[32], hit_w[32], hit_h[32];
     UINTN   hit_idx[32];
     int     hit_n;
+    gui_rect_t page_hit[2], help_hit[3], alternate_hit[4];
 
     int     cap_mode;
     UINT64  cap_start_ms;

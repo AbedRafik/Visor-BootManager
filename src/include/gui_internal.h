@@ -27,7 +27,7 @@ static inline UINTN isqrt_(UINTN n) {
 }
 
 static inline UINT32 color_to_u32(color_t c) {
-    return (0xFF << 24) | (c.r << 16) | (c.g << 8) | c.b;
+    return 0xFF000000u | ((UINT32)c.r << 16) | ((UINT32)c.g << 8) | c.b;
 }
 
 static inline UINTN clamp_uintn(UINTN v, UINTN lo, UINTN hi) {
@@ -49,7 +49,7 @@ static inline INTN menu_side_inset(const gui_state_t *state) {
 }
 
 static inline UINTN default_icon_size(gui_state_t *state) {
-    return clamp_uintn(ui_base(state) / 9, 64, 128);
+    return state->icon_size ? state->icon_size : clamp_uintn(ui_base(state) / 9, 64, 128);
 }
 
 static inline UINTN default_icon_spacing(gui_state_t *state, UINTN icon_size) {
@@ -188,6 +188,16 @@ void layout_power(gui_state_t *state);
 void draw_power_actions(gui_state_t *state, int focus_idx, int live);
 int activate_power_action(gui_state_t *state, UINTN index);
 void draw_help_overlay(gui_state_t *state);
+void panel_buttons(gui_state_t *state, gui_rect_t *buttons,
+                   const CHAR16 *const *labels, UINTN count,
+                   INTN x, INTN y, INTN w, INTN h, UINTN px, int paint);
+enum { HELP_BROWSE, HELP_ALTERNATES, HELP_CLOSE };
+enum { ALT_CLOSE, ALT_PREVIOUS, ALT_NEXT, ALT_BOOT };
+void move_alternate(gui_state_t *state, int step);
+int boot_alternate(gui_state_t *state);
+void close_alternate(gui_state_t *state);
+void open_alternate(gui_state_t *state);
+void draw_alternate_buttons(gui_state_t *state, boot_entry_t *e);
 void scene_restore_band(gui_state_t *state, INTN y, INTN h);
 #define A_CARDX 0
 #define A_CARDA 1
@@ -262,6 +272,7 @@ static inline UINTN menu_icon_size(gui_state_t *state, boot_entry_t *e,
     return v;
 }
 UINTN visible_row_width(gui_state_t *state);
+void change_menu_page(gui_state_t *state, int step);
 void gui_entries_added(gui_state_t *state, boot_entry_t *head,
                               UINTN count, UINTN first);
 void gui_entries_removed(gui_state_t *state, boot_entry_t *head,
@@ -282,9 +293,18 @@ void chop_to_width(CHAR16 *s, UINTN px, UINTN maxw);
 void draw_snap_info(gui_state_t *state, boot_entry_t *e,
                            UINTN name_px, INTN master, INTN expand_pm,
                            INTN avail_top);
-UINTN browse_rows(gui_state_t *state, UINTN name_px);
+static inline int browse_active(const gui_state_t *state) {
+    return state->browse || state->browse_status;
+}
+UINTN browse_rows(gui_state_t *state);
 int browse_band_set(gui_state_t *state);
-void draw_browse_panel(gui_state_t *state, UINTN name_px);
+void draw_browse_panel(gui_state_t *state, int partial);
+void open_browser(gui_state_t *state);
+void close_browser(gui_state_t *state);
+void browser_up(gui_state_t *state);
+void browser_next_volume(gui_state_t *state);
+int browser_activate(gui_state_t *state);
+int browser_click(gui_state_t *state, INTN x, INTN y);
 int header_box(gui_state_t *state, INTN *out_x, INTN *out_y,
                       INTN *out_w, INTN *out_h);
 int draw_clock_ex(gui_state_t *state, int frost);
@@ -320,6 +340,9 @@ void gpt_warn_run(gui_state_t *state);
 
 static inline int point_in(INTN px, INTN py, INTN x, INTN y, INTN w, INTN h) {
     return px >= x && px < x + w && py >= y && py < y + h;
+}
+static inline int rect_contains(const gui_rect_t *r, INTN x, INTN y) {
+    return point_in(x, y, r->x, r->y, r->w, r->h);
 }
 int poll_pointer(gui_state_t *state, int *menu_redraw);
 #define CAP_TOAST_FADE_MS  500
